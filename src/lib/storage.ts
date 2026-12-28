@@ -6,11 +6,26 @@ export type SyncOp =
   | { type: 'delete_sip'; id: string }
   | { type: 'upsert_bottle'; bottle: Bottle }
   | { type: 'close_bottle'; id: string; finished_at: string }
+  | {
+      type: 'upsert_settings';
+      userId: string;
+      daily_goal_liters: number;
+      discarded_bottle_ids: string[];
+    }
   | { type: 'reset_all'; userId: string };
+
+export interface UserSettings {
+  daily_goal_liters: number;
+  discarded_bottle_ids: string[];
+}
 
 export interface LocalCache {
   bottles: Bottle[];
   sips: Sip[];
+}
+
+export interface RemoteData extends LocalCache {
+  settings: UserSettings | null;
 }
 
 export interface FlushResult {
@@ -122,6 +137,12 @@ export function saveDiscardedIds(userId: string, ids: Set<string>): void {
   safeWriteJson(discardedKey(userId), Array.from(ids));
 }
 
+function isMissingTableError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = 'code' in error ? String((error as { code: unknown }).code) : '';
+  return code === '42P01' || code === 'PGRST205';
+}
+
 async function executeSyncOp(op: SyncOp): Promise<void> {
   switch (op.type) {
     case 'insert_sip': {
@@ -151,6 +172,19 @@ async function executeSyncOp(op: SyncOp): Promise<void> {
       if (error) throw error;
       return;
     }
+    case 'upsert_settings': {
+      const { error } = await supabase.from('user_settings').upsert(
+        {
+          user_id: op.userId,
+          daily_goal_liters: op.daily_goal_liters,
+          discarded_bottle_ids: op.discarded_bottle_ids,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' }
+      );
+      if (error && !isMissingTableError(error)) throw error;
+      return;
+    }
     case 'reset_all': {
       const { error: sipError } = await supabase
         .from('sips')
@@ -162,6 +196,17 @@ async function executeSyncOp(op: SyncOp): Promise<void> {
         .delete()
         .eq('user_id', op.userId);
       if (bottleError) throw bottleError;
+      try {
+        await supabase
+          .from('user_settings')
+          .update({
+            discarded_bottle_ids: [],
+            updated_at: new Date().toISOString(),
+          })
+          .eq('user_id', op.userId);
+      } catch {
+        // Ignora se la tabella user_settings non esiste ancora
+      }
       return;
     }
   }
@@ -215,7 +260,7 @@ export function flushSyncQueue(userId: string): Promise<FlushResult> {
  * Scarica bottiglie e sorsi (ultimi 90 giorni con paginazione a blocchi da 1000)
  * evitando il troncamento silenzioso delle 1000 righe di Supabase.
  */
-export async function fetchRemoteData(userId: string): Promise<LocalCache> {
+export async function fetchRemoteData(userId: string): Promise<RemoteData> {
   const { data: bottles, error: bError } = await supabase
     .from('bottles')
     .select('*')
@@ -250,8 +295,36 @@ export async function fetchRemoteData(userId: string): Promise<LocalCache> {
     if (rows.length < PAGE_SIZE) break;
   }
 
+  let settings: UserSettings | null = null;
+  try {
+    const { data: row, error: settingsError } = await supabase
+      .from('user_settings')
+      .select('daily_goal_liters, discarded_bottle_ids')
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (!settingsError && row) {
+      const rawGoal = Number(row.daily_goal_liters);
+      const goal =
+        Number.isFinite(rawGoal) && rawGoal >= 0.5 && rawGoal <= 5.0
+          ? Number(rawGoal.toFixed(2))
+          : DEFAULT_DAILY_GOAL_LITERS;
+      const discarded = Array.isArray(row.discarded_bottle_ids)
+        ? row.discarded_bottle_ids.filter((id: unknown): id is string => typeof id === 'string')
+        : [];
+      settings = {
+        daily_goal_liters: goal,
+        discarded_bottle_ids: discarded,
+      };
+    }
+  } catch {
+    // Tabella user_settings opzionale finché non viene eseguita la query SQL
+    settings = null;
+  }
+
   return {
     bottles: (bottles as Bottle[] | null) ?? [],
     sips: allSips,
+    settings,
   };
 }

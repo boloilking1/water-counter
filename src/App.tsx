@@ -232,7 +232,14 @@ export default function App() {
 
       setAllBottles(remote.bottles);
       setAllSips(remote.sips);
-      saveCache(userId, remote);
+      saveCache(userId, { bottles: remote.bottles, sips: remote.sips });
+      if (remote.settings) {
+        setDailyGoal(remote.settings.daily_goal_liters);
+        saveDailyGoal(userId, remote.settings.daily_goal_liters);
+        const syncedDiscarded = new Set(remote.settings.discarded_bottle_ids);
+        setDiscardedIds(syncedDiscarded);
+        saveDiscardedIds(userId, syncedDiscarded);
+      }
       setErrorMessage(null);
       setSelectedBottleId((prev) => {
         const active = remote.bottles.filter((b) => b.is_active);
@@ -553,6 +560,12 @@ export default function App() {
     saveDiscardedIds(userId, nextDiscarded);
     persistLocalState(nextBottles, allSips);
     enqueueAndFlush({ type: 'close_bottle', id: bottle.id, finished_at: finishedAt });
+    enqueueAndFlush({
+      type: 'upsert_settings',
+      userId,
+      daily_goal_liters: dailyGoal,
+      discarded_bottle_ids: Array.from(nextDiscarded),
+    });
 
     const remainingActive = nextBottles.filter((b) => b.is_active);
     setSelectedBottleId(remainingActive.length > 0 ? remainingActive[0].id : null);
@@ -574,6 +587,12 @@ export default function App() {
     const next = Math.min(5.0, Math.max(0.5, Number((dailyGoal + delta).toFixed(2))));
     setDailyGoal(next);
     saveDailyGoal(userId, next);
+    enqueueAndFlush({
+      type: 'upsert_settings',
+      userId,
+      daily_goal_liters: next,
+      discarded_bottle_ids: Array.from(discardedIds),
+    });
   };
 
   const handleResetData = () => {

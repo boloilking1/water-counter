@@ -2,10 +2,13 @@ import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   type Bottle,
   type Sip,
+  type MonthlyDayData,
   calculateDailyStats,
   getAverageSipMl,
   getWeeklyChartData,
   getWeeklySummary,
+  getMonthlyCalendarData,
+  getHydrationStreak,
   getTodayPacing,
   getTodayTimeBuckets,
   groupSipsByBottle,
@@ -39,6 +42,9 @@ import {
   RefreshCw,
   ChevronDown,
   ChevronUp,
+  ChevronLeft,
+  ChevronRight,
+  Flame,
   Target,
   X,
 } from 'lucide-react';
@@ -152,6 +158,9 @@ export default function App() {
   const [floatingPops, setFloatingPops] = useState<FloatingPop[]>([]);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
   const [confirmResetStep, setConfirmResetStep] = useState(false);
+  const [recapView, setRecapView] = useState<'week' | 'month'>('week');
+  const [monthOffset, setMonthOffset] = useState<number>(0);
+  const [selectedMonthDay, setSelectedMonthDay] = useState<MonthlyDayData | null>(null);
   const [, setTick] = useState(0);
 
   const lastTapRef = useRef(0);
@@ -357,6 +366,25 @@ export default function App() {
     [weeklyData, todayStr]
   );
 
+  const streak = useMemo(
+    () => getHydrationStreak(allBottles, allSips, dailyGoal, todayStr, discardedIds),
+    [allBottles, allSips, dailyGoal, todayStr, discardedIds]
+  );
+
+  const monthlyData = useMemo(() => {
+    const [y, m] = todayStr.split('-').map(Number);
+    const ref = new Date(y, m - 1 + monthOffset, 1);
+    return getMonthlyCalendarData(
+      allBottles,
+      allSips,
+      ref.getFullYear(),
+      ref.getMonth(),
+      dailyGoal,
+      discardedIds,
+      todayStr
+    );
+  }, [allBottles, allSips, todayStr, monthOffset, dailyGoal, discardedIds]);
+
   const todayTimeBuckets = useMemo(
     () => getTodayTimeBuckets(allSips, todayStr),
     [allSips, todayStr]
@@ -425,8 +453,10 @@ export default function App() {
     (b) => !b.is_active && discardedIds.has(b.id)
   ).length;
 
+  const visibleActiveBottles = activeBottles.slice(0, 2);
   const hasDuplicateActiveSize =
-    activeBottles.length === 2 && activeBottles[0].size_ml === activeBottles[1].size_ml;
+    visibleActiveBottles.length === 2 &&
+    visibleActiveBottles[0].size_ml === visibleActiveBottles[1].size_ml;
 
   // Azioni
   const handleDrink = () => {
@@ -620,6 +650,25 @@ export default function App() {
                 : `Sync · ${pendingCount}`}
             </span>
           )}
+          {streak.currentStreak > 0 && (
+            <span
+              title="Giorni consecutivi con obiettivo raggiunto"
+              className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-full border shadow-sm ${
+                streak.todayHit
+                  ? 'bg-amber-50 border-amber-200 text-amber-700'
+                  : 'bg-white border-neutral-200/80 text-neutral-700'
+              }`}
+            >
+              <Flame
+                className={`w-3.5 h-3.5 ${
+                  streak.todayHit
+                    ? 'text-orange-500 fill-orange-400'
+                    : 'text-amber-500 fill-amber-400/40'
+                }`}
+              />
+              {streak.currentStreak}
+            </span>
+          )}
           <span className="px-3.5 py-1 bg-white border border-neutral-200/80 shadow-sm text-neutral-800 text-xs font-bold rounded-full">
             {userId}
           </span>
@@ -638,10 +687,10 @@ export default function App() {
         <main className="flex-1 flex flex-col justify-around py-2 overflow-hidden">
           {/* Card Bottiglia */}
           <section className="bg-white rounded-3xl p-5 shadow-[0_8px_30px_rgba(0,0,0,0.06)] border border-neutral-100">
-            {/* Switcher 2 bottiglie: visibile SOLO quando ce ne sono 2 aperte */}
-            {activeBottles.length === 2 && (
+            {/* Switcher 2 bottiglie: visibile SOLO quando ce ne sono almeno 2 aperte */}
+            {visibleActiveBottles.length >= 2 && (
               <div className="flex gap-2 mb-3.5 p-1 bg-neutral-100 rounded-2xl">
-                {activeBottles.map((b) => {
+                {visibleActiveBottles.map((b) => {
                   const isSelected = selectedBottle?.id === b.id;
                   const bSips = sipsByBottle.get(b.id)?.length ?? 0;
                   return (
@@ -672,7 +721,7 @@ export default function App() {
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="inline-block px-2.5 py-0.5 bg-neutral-100 text-neutral-600 text-[11px] font-semibold rounded-full">
                     {selectedBottle
-                      ? activeBottles.length === 2
+                      ? activeBottles.length >= 2
                         ? 'Bottiglia attiva'
                         : `Bottiglia #${allBottles.length}`
                       : 'Nessuna bottiglia'}
@@ -850,6 +899,13 @@ export default function App() {
                 <p className="text-lg font-extrabold text-neutral-900">
                   {formatLiters(dailyGoal)}
                 </p>
+                {streak.currentStreak > 0 && (
+                  <p className="text-[11px] font-semibold text-amber-700 inline-flex items-center gap-1 mt-0.5">
+                    <Flame className="w-3 h-3 text-orange-500 fill-orange-400" />
+                    Serie attiva: {streak.currentStreak}{' '}
+                    {streak.currentStreak === 1 ? 'giorno' : 'giorni'}
+                  </p>
+                )}
               </div>
             </div>
             <div className="flex items-center gap-2">
@@ -872,76 +928,240 @@ export default function App() {
             </div>
           </section>
 
-          {/* Card Grafico Settimanale */}
+          {/* Card Grafico Settimanale / Mese */}
           <section className="bg-white rounded-3xl p-5 shadow-sm border border-neutral-100 shrink-0">
-            <div className="flex justify-between items-center mb-4 gap-2">
-              <div>
-                <h3 className="text-xs font-bold text-neutral-400 uppercase tracking-wider">
-                  Ultimi 7 Giorni
-                </h3>
-                <p className="text-xl font-bold mt-0.5">
-                  {formatLiters(weeklySummary.totalLiters)} totali
-                </p>
+            <div className="flex justify-center mb-4">
+              <div className="inline-flex p-1 bg-neutral-100 rounded-full">
+                <button
+                  onClick={() => setRecapView('week')}
+                  className={`px-3.5 py-1 rounded-full text-xs font-bold transition-all ${
+                    recapView === 'week'
+                      ? 'bg-white text-neutral-900 shadow-sm'
+                      : 'text-neutral-500'
+                  }`}
+                >
+                  7 giorni
+                </button>
+                <button
+                  onClick={() => {
+                    setRecapView('month');
+                    setSelectedMonthDay(null);
+                  }}
+                  className={`px-3.5 py-1 rounded-full text-xs font-bold transition-all ${
+                    recapView === 'month'
+                      ? 'bg-white text-neutral-900 shadow-sm'
+                      : 'text-neutral-500'
+                  }`}
+                >
+                  Mese
+                </button>
               </div>
-              <span className="text-[11px] bg-neutral-100 text-neutral-600 px-2.5 py-1 rounded-full font-semibold whitespace-nowrap">
-                Media attiva: {formatLiters(weeklySummary.activeDaysAvgLiters)} / g
-              </span>
             </div>
 
-            <div className="relative pt-2 border-b border-neutral-100 pb-2">
-              {/* Contenitore barre con linea obiettivo */}
-              <div className="flex justify-between items-end h-32">
-                {weeklyData.map((d, i) => {
-                  const heightPct = Math.min(
-                    100,
-                    Math.round((d.liters / chartMaxLiters) * 100)
-                  );
-                  const isToday = d.date === todayStr;
-                  const hitGoal = d.liters >= dailyGoal;
+            {recapView === 'week' ? (
+              <>
+                <div className="flex justify-between items-center mb-4 gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold text-neutral-400 uppercase tracking-wider">
+                      Ultimi 7 Giorni
+                    </h3>
+                    <p className="text-xl font-bold mt-0.5">
+                      {formatLiters(weeklySummary.totalLiters)} totali
+                    </p>
+                  </div>
+                  <span className="text-[11px] bg-neutral-100 text-neutral-600 px-2.5 py-1 rounded-full font-semibold whitespace-nowrap">
+                    Media attiva: {formatLiters(weeklySummary.activeDaysAvgLiters)} / g
+                  </span>
+                </div>
 
-                  return (
-                    <div
-                      key={i}
-                      className="flex-1 flex flex-col items-center gap-1.5 relative z-10"
-                    >
-                      <span className="text-[10px] text-neutral-400 font-semibold h-3.5">
-                        {d.liters > 0 ? d.liters.toFixed(1).replace('.', ',') : ''}
-                      </span>
-                      <div className="w-5 bg-neutral-100 rounded-full h-20 flex items-end justify-center overflow-hidden relative">
-                        <div
-                          className={`w-full rounded-full transition-all duration-300 ${
-                            hitGoal
-                              ? 'bg-emerald-500'
-                              : isToday
-                                ? 'bg-sky-500'
-                                : 'bg-neutral-800'
-                          }`}
-                          style={{ height: `${d.liters > 0 ? Math.max(8, heightPct) : 0}%` }}
-                        />
+                <div className="pt-1 border-b border-neutral-100 pb-2 space-y-1.5">
+                  {/* Riga etichette numeriche */}
+                  <div className="flex justify-between">
+                    {weeklyData.map((d, i) => (
+                      <div key={i} className="flex-1 text-center">
+                        <span className="text-[10px] text-neutral-400 font-semibold h-3.5 inline-block">
+                          {d.liters > 0 ? d.liters.toFixed(1).replace('.', ',') : ''}
+                        </span>
                       </div>
-                      <span
-                        className={`text-xs font-bold uppercase ${
-                          isToday ? 'text-sky-500' : 'text-neutral-400'
-                        }`}
-                      >
-                        {d.label}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
+                    ))}
+                  </div>
 
-              {/* Linea tratteggiata obiettivo giornaliero posizionata esattamente sulla zona barre (h-20) */}
-              <div
-                className="pointer-events-none absolute left-0 right-0 bottom-8 h-20"
-                aria-hidden="true"
-              >
-                <div
-                  className="absolute left-0 right-0 border-t border-dashed border-sky-400/70"
-                  style={{ bottom: `${goalLinePct}%` }}
-                />
-              </div>
-            </div>
+                  {/* Zona barre con linea obiettivo allineata esattamente ad h-20 */}
+                  <div className="relative h-20 flex justify-between items-end">
+                    <div
+                      className="pointer-events-none absolute left-0 right-0 border-t border-dashed border-sky-400/70 z-0"
+                      style={{ bottom: `${goalLinePct}%` }}
+                      aria-hidden="true"
+                    />
+                    {weeklyData.map((d, i) => {
+                      const heightPct = Math.min(
+                        100,
+                        Math.round((d.liters / chartMaxLiters) * 100)
+                      );
+                      const isToday = d.date === todayStr;
+                      const hitGoal = d.liters >= dailyGoal;
+
+                      return (
+                        <div
+                          key={i}
+                          className="flex-1 flex justify-center h-full relative z-10"
+                        >
+                          <div className="w-5 bg-neutral-100 rounded-full h-20 flex items-end justify-center overflow-hidden">
+                            <div
+                              className={`w-full rounded-full transition-all duration-300 ${
+                                hitGoal
+                                  ? 'bg-emerald-500'
+                                  : isToday
+                                    ? 'bg-sky-500'
+                                    : 'bg-neutral-800'
+                              }`}
+                              style={{
+                                height: `${d.liters > 0 ? Math.max(8, heightPct) : 0}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Riga etichette giorni */}
+                  <div className="flex justify-between">
+                    {weeklyData.map((d, i) => {
+                      const isToday = d.date === todayStr;
+                      return (
+                        <div key={i} className="flex-1 text-center">
+                          <span
+                            className={`text-xs font-bold uppercase ${
+                              isToday ? 'text-sky-500' : 'text-neutral-400'
+                            }`}
+                          >
+                            {d.label}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center justify-between mb-3">
+                  <button
+                    onClick={() => {
+                      setMonthOffset((o) => Math.max(-2, o - 1));
+                      setSelectedMonthDay(null);
+                    }}
+                    disabled={monthOffset <= -2}
+                    aria-label="Mese precedente"
+                    className="w-8 h-8 rounded-xl bg-neutral-100 text-neutral-700 flex items-center justify-center disabled:opacity-30 active:scale-90 transition-transform"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <div className="text-center">
+                    <h3 className="text-sm font-extrabold text-neutral-900">
+                      {monthlyData.monthLabel}
+                    </h3>
+                    <p className="text-[11px] font-medium text-neutral-400">
+                      {formatLiters(monthlyData.totalLiters)} ·{' '}
+                      {monthlyData.goalHitDays}{' '}
+                      {monthlyData.goalHitDays === 1 ? 'giorno ok' : 'giorni ok'}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => {
+                      setMonthOffset((o) => Math.min(0, o + 1));
+                      setSelectedMonthDay(null);
+                    }}
+                    disabled={monthOffset >= 0}
+                    aria-label="Mese successivo"
+                    className="w-8 h-8 rounded-xl bg-neutral-100 text-neutral-700 flex items-center justify-center disabled:opacity-30 active:scale-90 transition-transform"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex justify-center mb-3">
+                  <span className="text-[11px] bg-neutral-100 text-neutral-600 px-2.5 py-1 rounded-full font-semibold">
+                    Media attiva: {formatLiters(monthlyData.activeDaysAvgLiters)} / g
+                  </span>
+                </div>
+
+                {/* Intestazione giorni L-D */}
+                <div className="grid grid-cols-7 gap-1.5 mb-1.5">
+                  {['L', 'M', 'M', 'G', 'V', 'S', 'D'].map((label, idx) => (
+                    <span
+                      key={idx}
+                      className="text-[10px] font-bold text-neutral-400 text-center"
+                    >
+                      {label}
+                    </span>
+                  ))}
+                </div>
+
+                {/* Griglia heatmap mensile */}
+                <div className="grid grid-cols-7 gap-1.5">
+                  {Array.from({ length: monthlyData.startWeekdayOffset }).map((_, idx) => (
+                    <div key={`empty-${idx}`} className="aspect-square" />
+                  ))}
+                  {monthlyData.days.map((day) => {
+                    const ratio = dailyGoal > 0 ? day.liters / dailyGoal : 0;
+                    const isSelected = selectedMonthDay?.date === day.date;
+
+                    let cellClass = 'bg-neutral-100 text-neutral-400';
+                    if (day.isFuture) {
+                      cellClass = 'bg-transparent text-neutral-300';
+                    } else if (day.liters >= dailyGoal && dailyGoal > 0) {
+                      cellClass = 'bg-emerald-500 text-white';
+                    } else if (ratio >= 0.5) {
+                      cellClass = 'bg-sky-300 text-sky-950';
+                    } else if (day.liters > 0) {
+                      cellClass = 'bg-sky-100 text-sky-800';
+                    }
+
+                    return (
+                      <button
+                        key={day.date}
+                        disabled={day.isFuture}
+                        onClick={() =>
+                          setSelectedMonthDay((curr) =>
+                            curr?.date === day.date ? null : day
+                          )
+                        }
+                        className={`aspect-square rounded-xl text-[11px] font-bold flex items-center justify-center transition-all ${cellClass} ${
+                          day.isToday ? 'ring-2 ring-neutral-900/25' : ''
+                        } ${isSelected ? 'ring-2 ring-neutral-900 scale-105' : ''}`}
+                      >
+                        {day.day}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Dettaglio giorno selezionato */}
+                {selectedMonthDay && (
+                  <div className="mt-3 pt-2.5 border-t border-neutral-100 text-xs text-center text-neutral-600 font-medium">
+                    <strong className="text-neutral-900">
+                      {new Date(
+                        monthlyData.year,
+                        monthlyData.month,
+                        selectedMonthDay.day
+                      ).toLocaleDateString('it-IT', {
+                        day: 'numeric',
+                        month: 'short',
+                      })}
+                    </strong>
+                    {' · '}
+                    <span>{formatLiters(selectedMonthDay.liters)}</span>
+                    {' · '}
+                    <span>
+                      {selectedMonthDay.sips}{' '}
+                      {selectedMonthDay.sips === 1 ? 'sorso' : 'sorsi'}
+                    </span>
+                  </div>
+                )}
+              </>
+            )}
           </section>
 
           {/* Card Statistiche Idriche */}

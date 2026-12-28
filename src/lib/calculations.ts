@@ -48,6 +48,31 @@ export interface TimeBuckets {
   evening: number;
 }
 
+export interface MonthlyDayData {
+  date: string;
+  day: number;
+  liters: number;
+  sips: number;
+  isFuture: boolean;
+  isToday: boolean;
+}
+
+export interface MonthlyCalendarData {
+  year: number;
+  month: number;
+  monthLabel: string;
+  startWeekdayOffset: number;
+  days: MonthlyDayData[];
+  totalLiters: number;
+  activeDaysAvgLiters: number;
+  goalHitDays: number;
+}
+
+export interface HydrationStreak {
+  currentStreak: number;
+  todayHit: boolean;
+}
+
 export const DEFAULT_SIP_ML = 90;
 const PRIOR_SIPS_WEIGHT = 10;
 const SIZE_PRIOR_WEIGHT = 8;
@@ -404,4 +429,136 @@ export function getTodayTimeBuckets(sips: Sip[], todayStr: string): TimeBuckets 
   }
 
   return buckets;
+}
+
+/**
+ * Calcola i dati mensili in ora locale per la griglia calendario nel Recap.
+ */
+export function getMonthlyCalendarData(
+  bottles: Bottle[],
+  sips: Sip[],
+  year: number,
+  month: number,
+  dailyGoal: number,
+  discardedIds: Set<string> = new Set(),
+  todayStr: string = toLocalDateStr(new Date())
+): MonthlyCalendarData {
+  const sipsByBottle = groupSipsByBottle(sips);
+  const sipsByDate = groupSipsByDate(sips);
+  const bottleMap = buildBottleMap(bottles);
+  const avgSipMl = computeAverageSipMlFromMap(bottles, sipsByBottle, discardedIds);
+  const volumeByBottleCache = new Map<string, number>();
+
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const startWeekdayOffset = (new Date(year, month, 1).getDay() + 6) % 7; // Lunedì = 0
+  const rawLabel = new Date(year, month, 1).toLocaleDateString('it-IT', {
+    month: 'long',
+    year: 'numeric',
+  });
+  const monthLabel = rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1);
+
+  const days: MonthlyDayData[] = [];
+  let totalLiters = 0;
+  let activeDaysCount = 0;
+  let goalHitDays = 0;
+
+  for (let day = 1; day <= daysInMonth; day++) {
+    const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const daySips = sipsByDate.get(dateStr) ?? [];
+
+    let totalMl = 0;
+    for (const sip of daySips) {
+      let perSipMl = volumeByBottleCache.get(sip.bottle_id);
+      if (perSipMl === undefined) {
+        const parentBottle = bottleMap.get(sip.bottle_id);
+        perSipMl = getSipVolumeMl(parentBottle, bottles, sipsByBottle, discardedIds, avgSipMl);
+        volumeByBottleCache.set(sip.bottle_id, perSipMl);
+      }
+      totalMl += perSipMl;
+    }
+
+    const liters = Number((totalMl / 1000).toFixed(2));
+    if (liters > 0) {
+      totalLiters += liters;
+      activeDaysCount += 1;
+    }
+    if (dailyGoal > 0 && liters >= dailyGoal) {
+      goalHitDays += 1;
+    }
+
+    days.push({
+      date: dateStr,
+      day,
+      liters,
+      sips: daySips.length,
+      isFuture: dateStr > todayStr,
+      isToday: dateStr === todayStr,
+    });
+  }
+
+  return {
+    year,
+    month,
+    monthLabel,
+    startWeekdayOffset,
+    days,
+    totalLiters: Number(totalLiters.toFixed(2)),
+    activeDaysAvgLiters: activeDaysCount > 0 ? totalLiters / activeDaysCount : 0,
+    goalHitDays,
+  };
+}
+
+/**
+ * Calcola la streak attuale di giorni consecutivi con obiettivo raggiunto.
+ * Se oggi non è ancora stato raggiunto, parte da ieri così la serie resta attiva durante la giornata.
+ */
+export function getHydrationStreak(
+  bottles: Bottle[],
+  sips: Sip[],
+  dailyGoal: number,
+  todayStr: string = toLocalDateStr(new Date()),
+  discardedIds: Set<string> = new Set()
+): HydrationStreak {
+  if (dailyGoal <= 0) return { currentStreak: 0, todayHit: false };
+
+  const sipsByBottle = groupSipsByBottle(sips);
+  const sipsByDate = groupSipsByDate(sips);
+  const bottleMap = buildBottleMap(bottles);
+  const avgSipMl = computeAverageSipMlFromMap(bottles, sipsByBottle, discardedIds);
+  const volumeByBottleCache = new Map<string, number>();
+
+  const litersByDate = new Map<string, number>();
+  for (const [dateKey, daySips] of sipsByDate.entries()) {
+    let totalMl = 0;
+    for (const sip of daySips) {
+      let perSipMl = volumeByBottleCache.get(sip.bottle_id);
+      if (perSipMl === undefined) {
+        const parentBottle = bottleMap.get(sip.bottle_id);
+        perSipMl = getSipVolumeMl(parentBottle, bottles, sipsByBottle, discardedIds, avgSipMl);
+        volumeByBottleCache.set(sip.bottle_id, perSipMl);
+      }
+      totalMl += perSipMl;
+    }
+    litersByDate.set(dateKey, Number((totalMl / 1000).toFixed(2)));
+  }
+
+  const todayHit = (litersByDate.get(todayStr) ?? 0) >= dailyGoal;
+  const [y, m, d] = todayStr.split('-').map(Number);
+  const cursor = new Date(y, m - 1, d);
+  if (!todayHit) {
+    cursor.setDate(cursor.getDate() - 1);
+  }
+
+  let currentStreak = 0;
+  for (let i = 0; i < 90; i++) {
+    const dateKey = toLocalDateStr(cursor);
+    if ((litersByDate.get(dateKey) ?? 0) >= dailyGoal) {
+      currentStreak += 1;
+      cursor.setDate(cursor.getDate() - 1);
+    } else {
+      break;
+    }
+  }
+
+  return { currentStreak, todayHit };
 }

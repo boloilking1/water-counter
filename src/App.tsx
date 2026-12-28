@@ -9,7 +9,6 @@ import {
   getWeeklySummary,
   getMonthlyCalendarData,
   getHydrationStreak,
-  getTodayPacing,
   getTodayTimeBuckets,
   groupSipsByBottle,
   toLocalDateStr,
@@ -152,7 +151,6 @@ export default function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
   const [customSizeInput, setCustomSizeInput] = useState('');
-  const [bottleToClose, setBottleToClose] = useState<Bottle | null>(null);
   const [activeTab, setActiveTab] = useState<'home' | 'recap'>('home');
   const [toast, setToast] = useState<ToastState | null>(null);
   const [floatingPops, setFloatingPops] = useState<FloatingPop[]>([]);
@@ -397,8 +395,6 @@ export default function App() {
     [allSips, todayStr]
   );
 
-  const pacing = getTodayPacing(todayStats.liters, dailyGoal);
-
   const activeBottleSips = selectedBottle
     ? (sipsByBottle.get(selectedBottle.id)?.length ?? 0)
     : 0;
@@ -543,7 +539,7 @@ export default function App() {
     startNewBottle(parsed);
   };
 
-  const closeBottle = (bottle: Bottle, completed: boolean) => {
+  const closeBottle = (bottle: Bottle, completed: boolean, closeModalAfter = false) => {
     const finishedAt = new Date().toISOString();
     const nextBottles = allBottles.map((b) =>
       b.id === bottle.id ? { ...b, is_active: false, finished_at: finishedAt } : b
@@ -569,7 +565,9 @@ export default function App() {
 
     const remainingActive = nextBottles.filter((b) => b.is_active);
     setSelectedBottleId(remainingActive.length > 0 ? remainingActive[0].id : null);
-    setBottleToClose(null);
+    if (closeModalAfter) {
+      setIsNewModalOpen(false);
+    }
 
     if (completed) {
       try {
@@ -705,7 +703,10 @@ export default function App() {
       {activeTab === 'home' && (
         <main className="flex-1 flex flex-col justify-around py-2 overflow-hidden">
           {/* Card Bottiglia */}
-          <section className="bg-white rounded-3xl p-5 shadow-[0_8px_30px_rgba(0,0,0,0.06)] border border-neutral-100">
+          <section
+            onClick={() => setIsNewModalOpen(true)}
+            className="bg-white rounded-3xl p-5 shadow-[0_8px_30px_rgba(0,0,0,0.06)] border border-neutral-100 cursor-pointer active:scale-[0.99] transition-all"
+          >
             {/* Switcher 2 bottiglie: visibile SOLO quando ce ne sono almeno 2 aperte */}
             {visibleActiveBottles.length >= 2 && (
               <div className="flex gap-2 mb-3.5 p-1 bg-neutral-100 rounded-2xl">
@@ -715,7 +716,10 @@ export default function App() {
                   return (
                     <button
                       key={b.id}
-                      onClick={() => setSelectedBottleId(b.id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedBottleId(b.id);
+                      }}
                       className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-bold transition-all ${
                         isSelected
                           ? 'bg-white text-neutral-900 shadow-sm'
@@ -731,12 +735,7 @@ export default function App() {
             )}
 
             <div className="flex justify-between items-start gap-2">
-              <div
-                onClick={() => {
-                  if (!selectedBottle) setIsNewModalOpen(true);
-                }}
-                className={!selectedBottle ? 'cursor-pointer flex-1' : 'flex-1'}
-              >
+              <div className="flex-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="inline-block px-2.5 py-0.5 bg-neutral-100 text-neutral-600 text-[11px] font-semibold rounded-full">
                     {selectedBottle
@@ -758,23 +757,8 @@ export default function App() {
                 </h2>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                {selectedBottle && (
-                  <button
-                    onClick={() => setBottleToClose(selectedBottle)}
-                    className="h-9 px-3 rounded-xl bg-sky-50 text-sky-700 text-xs font-bold inline-flex items-center gap-1 active:scale-95 transition-transform"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    Finita
-                  </button>
-                )}
-                <button
-                  onClick={() => setIsNewModalOpen(true)}
-                  title="Nuova bottiglia"
-                  className="w-9 h-9 rounded-xl bg-neutral-100 text-neutral-700 flex items-center justify-center active:scale-95 transition-transform"
-                >
-                  <Plus className="w-4 h-4" />
-                </button>
+              <div className="w-11 h-11 rounded-2xl bg-sky-50 flex items-center justify-center text-sky-500 shrink-0">
+                <Droplet className="w-5 h-5 fill-sky-500/20" />
               </div>
             </div>
 
@@ -782,7 +766,7 @@ export default function App() {
             {selectedBottle && (
               <div className="space-y-1.5 mt-3">
                 <div className="flex justify-between text-xs font-medium text-neutral-400">
-                  <span>{activeBottleSips} sorsi su questa</span>
+                  <span>{activeBottleSips} sorsi registrati</span>
                   <span>~{bottleProgressPct}%</span>
                 </div>
                 <div className="w-full h-2.5 bg-neutral-100 rounded-full overflow-hidden">
@@ -794,8 +778,8 @@ export default function App() {
               </div>
             )}
 
-            {/* Progresso giornaliero */}
-            <div className="mt-3.5 pt-3 border-t border-neutral-100 space-y-2">
+            {/* Progresso giornaliero compatto */}
+            <div className="mt-3 pt-2.5 border-t border-neutral-100">
               <div className="flex justify-between items-baseline text-sm">
                 <div>
                   <span className="text-[11px] text-neutral-400 block font-medium">
@@ -818,36 +802,12 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="w-full h-1.5 bg-neutral-100 rounded-full overflow-hidden">
+              <div className="w-full h-1.5 bg-neutral-100 rounded-full overflow-hidden mt-1.5">
                 <div
-                  className={`h-full rounded-full transition-all duration-300 ${
-                    dailyProgressPct >= 100 ? 'bg-emerald-500' : 'bg-sky-500'
-                  }`}
+                  className="h-full bg-emerald-500 rounded-full transition-all duration-300"
                   style={{ width: `${dailyProgressPct}%` }}
                 />
               </div>
-
-              {pacing && (
-                <p
-                  className={`text-[11px] font-medium ${
-                    pacing.status === 'ahead'
-                      ? 'text-emerald-600'
-                      : pacing.status === 'behind'
-                        ? 'text-amber-600'
-                        : 'text-neutral-500'
-                  }`}
-                >
-                  {pacing.status === 'ahead'
-                    ? `In anticipo di ~${pacing.deltaMl} ml`
-                    : pacing.status === 'behind'
-                      ? `Indietro di ~${Math.abs(pacing.deltaMl)} ml`
-                      : 'In pari con il ritmo'}
-                  {' · '}
-                  <span className="text-neutral-400">
-                    stima ~{formatLiters(pacing.projectedLiters)}
-                  </span>
-                </p>
-              )}
             </div>
           </section>
 
@@ -1410,12 +1370,22 @@ export default function App() {
         </button>
       </nav>
 
-      {/* Modale Nuova Bottiglia */}
+      {/* Foglio unico Gestisci / Nuova Bottiglia */}
       {isNewModalOpen && (
-        <div className="fixed inset-0 bg-black/40 z-50 flex items-end justify-center backdrop-blur-sm">
-          <div className="bg-white w-full max-w-md rounded-t-[2.5rem] p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl max-h-[90dvh] overflow-y-auto">
-            <div className="flex justify-between items-start mb-2">
-              <h3 className="text-xl font-bold">Nuova bottiglia</h3>
+        <div
+          onClick={() => setIsNewModalOpen(false)}
+          className="fixed inset-0 bg-black/40 z-50 flex items-end justify-center backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-md rounded-t-[2.5rem] p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl max-h-[90dvh] overflow-y-auto"
+          >
+            <div className="flex justify-between items-start mb-3">
+              <h3 className="text-xl font-bold">
+                {activeBottles.length === 1
+                  ? 'Gestisci bottiglia'
+                  : 'Nuova bottiglia'}
+              </h3>
               <button
                 onClick={() => setIsNewModalOpen(false)}
                 className="w-8 h-8 rounded-full bg-neutral-100 text-neutral-500 flex items-center justify-center"
@@ -1467,9 +1437,38 @@ export default function App() {
               </div>
             ) : (
               <>
-                <p className="text-xs text-neutral-500 mb-4">
+                {activeBottles.length === 1 && selectedBottle && (
+                  <div className="mb-5 pb-5 border-b border-neutral-100 space-y-3">
+                    <div className="flex items-baseline justify-between">
+                      <span className="font-extrabold text-base text-neutral-900">
+                        {formatBottleSize(selectedBottle.size_ml)}
+                      </span>
+                      <span className="text-xs text-neutral-400 font-medium">
+                        {sipsByBottle.get(selectedBottle.id)?.length ?? 0} sorsi registrati
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        onClick={() => closeBottle(selectedBottle, true, true)}
+                        className="py-3 px-3 rounded-2xl bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform"
+                      >
+                        <Check className="w-4 h-4" />
+                        Finita (100%)
+                      </button>
+                      <button
+                        onClick={() => closeBottle(selectedBottle, false, true)}
+                        className="py-3 px-3 rounded-2xl border border-neutral-200 text-neutral-700 text-xs font-bold flex items-center justify-center gap-1.5 active:bg-neutral-50 transition-colors"
+                      >
+                        <X className="w-4 h-4 text-neutral-400" />
+                        Scarta
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <p className="text-xs text-neutral-500 mb-3">
                   {activeBottles.length === 1
-                    ? 'Puoi tenere fino a 2 bottiglie aperte contemporaneamente.'
+                    ? 'Oppure apri una seconda bottiglia'
                     : 'Che formato ha la bottiglia che stai aprendo?'}
                 </p>
                 <div className="grid grid-cols-2 gap-2.5 mb-4">
@@ -1517,51 +1516,6 @@ export default function App() {
             <button
               onClick={() => setIsNewModalOpen(false)}
               className="w-full py-3.5 rounded-2xl bg-neutral-100 text-neutral-800 font-bold text-sm active:scale-[0.98] transition-all"
-            >
-              Annulla
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Sheet chiusura bottiglia */}
-      {bottleToClose && (
-        <div className="fixed inset-0 bg-black/40 z-50 flex items-end justify-center backdrop-blur-sm">
-          <div className="bg-white w-full max-w-md rounded-t-[2.5rem] p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl">
-            <h3 className="text-xl font-bold">Chiudi bottiglia</h3>
-            <p className="text-xs text-neutral-500 mt-1 mb-5">
-              {formatBottleSize(bottleToClose.size_ml)} ·{' '}
-              {sipsByBottle.get(bottleToClose.id)?.length ?? 0} sorsi registrati
-            </p>
-            <div className="space-y-2.5 mb-5">
-              <button
-                onClick={() => closeBottle(bottleToClose, true)}
-                className="w-full p-4 rounded-2xl bg-sky-500 text-white font-bold text-sm flex items-center justify-between active:scale-[0.98] transition-transform"
-              >
-                <span className="text-left">
-                  <span className="block">Finita (100%)</span>
-                  <span className="text-[11px] font-medium text-sky-100">
-                    Usata per calibrare il sorso medio
-                  </span>
-                </span>
-                <Check className="w-5 h-5" />
-              </button>
-              <button
-                onClick={() => closeBottle(bottleToClose, false)}
-                className="w-full p-4 rounded-2xl border border-neutral-200 text-neutral-800 font-bold text-sm flex items-center justify-between active:bg-neutral-50 transition-colors"
-              >
-                <span className="text-left">
-                  <span className="block">Non finita / scarta resto</span>
-                  <span className="text-[11px] font-medium text-neutral-400">
-                    Non altera la media del sorso
-                  </span>
-                </span>
-                <X className="w-5 h-5 text-neutral-400" />
-              </button>
-            </div>
-            <button
-              onClick={() => setBottleToClose(null)}
-              className="w-full py-3.5 rounded-2xl bg-neutral-100 text-neutral-800 font-bold text-sm"
             >
               Annulla
             </button>
